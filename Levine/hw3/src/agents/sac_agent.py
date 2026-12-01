@@ -87,12 +87,11 @@ class SoftActorCritic(nn.Module):
         # Automatic temperature tuning (Section 3.5)
         self.auto_tune_temperature = auto_tune_temperature
         if self.auto_tune_temperature:
-            # TODO(Section 3.5): Initialize log_alpha, alpha_optimizer, and target_entropy
-            # Hint: Initialize log_alpha to log(temperature) so alpha starts at the given temperature
-            self.log_alpha = None
-            self.alpha_optimizer = None
-            self.target_entropy = None
-            # ENDTODO
+            # Initialize log_alpha, alpha_optimizer, and target_entropy
+            # Initialize log_alpha to log(temperature) so alpha starts at the given temperature
+            self.log_alpha = nn.Parameter(torch.tensor(temperature, dtype=torch.float32).log())
+            self.alpha_optimizer = torch.optim.Adam([self.log_alpha], lr =alpha_learning_rate)
+            self.target_entropy = - action_dim
 
         self.critic_loss = nn.MSELoss()
 
@@ -103,12 +102,10 @@ class SoftActorCritic(nn.Module):
         Get the current temperature value (either fixed or learned).
         """
         if self.auto_tune_temperature:
-            # TODO(Section 3.5): Return the current learned temperature
-            # skip here until we implement the temperature tuning
-            return None
-            # ENDTODO
+            # Return the current learned temperature
+            return self.log_alpha.exp().detach().item()
         else:
-            return self.temperature
+            return float(self.temperature)
 
     def get_action(self, observation: np.ndarray) -> np.ndarray:
         """
@@ -159,16 +156,15 @@ class SoftActorCritic(nn.Module):
         num_critic_networks, batch_size = next_qs.shape
         assert num_critic_networks == self.num_critic_networks
 
-        # TODO(Section 3.6): Implement the "min" backup strategy (clipped double-Q).
+        # Implement the "min" backup strategy (clipped double-Q).
         if self.target_critic_backup_type == "mean":
             next_qs = next_qs.mean(dim=0)
         elif self.target_critic_backup_type == "min":
-            next_qs = None
+            next_qs = next_qs.min(dim=0).values
         else:
             raise ValueError(
                 f"Invalid critic backup strategy {self.target_critic_backup_type}"
             )
-        # ENDTODO
 
         # If our backup strategy removed a dimension, add it back in explicitly
         # (assume the target for each critic will be the same)
@@ -202,10 +198,9 @@ class SoftActorCritic(nn.Module):
             next_qs = self.target_critic(next_obs, next_action) # (K, B) where K is the number of critics
 
             if self.use_entropy_bonus and self.backup_entropy:
-                # TODO(Section 3.3): Add entropy bonus to the target values for SAC
-                next_action_entropy = None
-                # Hint: next_qs = ...
-                # ENDTODO
+                # Add entropy bonus to the target values for SAC
+                next_action_entropy = - next_action_distribution.log_prob(next_action) #we don't want the gradients to flow through targets, but only through the prediction, so no need to rsample on this, while we will need it on the actor loss
+                next_qs += (self.get_temperature() * next_action_entropy)
 
             # Handle Q-values from multiple different target critic networks (if necessary)
             next_qs = self.q_backup_strategy(next_qs)
@@ -246,10 +241,13 @@ class SoftActorCritic(nn.Module):
         Compute the (approximate) entropy of the action distribution for each batch element.
         """
 
-        # TODO(Section 3.3): Compute the entropy of the action distribution.
-        # Note: Think about whether to use .rsample() or .sample() here...
-        return None
-        # ENDTODO
+        # Compute the entropy of the action distribution.
+        # we need to backpropagate through the sampling action, preceding the entropy computation. For this we use rsample() which uses the reparametrization trick instead of sample() (random sampling, not backpropagation)
+        actions = action_distribution.rsample() #(B, n_actions)
+        log_prob = action_distribution.log_prob(actions)  # (B,)
+
+        assert log_prob.shape == actions.shape[:-1], log_prob.shape
+        return -log_prob                              # (B,)
 
     def actor_loss_reparametrize(self, obs: torch.Tensor):
         batch_size = obs.shape[0]
@@ -257,23 +255,19 @@ class SoftActorCritic(nn.Module):
         # Sample from the actor
         action_distribution: torch.distributions.Distribution = self.actor(obs)
 
-        # TODO(Section 3.4): Sample actions using reparameterization (replace the placeholder below)
-        # Note: Think about whether to use .rsample() or .sample() here, and why...
-        action = torch.zeros(batch_size, self.action_dim, device=obs.device) # replace this with the correct action
+        # Sample actions using reparameterization 
+        action = action_distribution.rsample() #(B, n_actions)
         assert action.shape == (batch_size, self.action_dim), action.shape
-        # ENDTODO
 
-        # TODO(Section 3.4): Compute Q-values for the sampled state-action pair (replace the placeholder below)
-        q_values = torch.zeros(self.num_critic_networks, batch_size, device=obs.device) # replace this with the correct q_values
+        # Compute Q-values for the sampled state-action pair 
+        q_values = self.critic(obs, action) #(n_critic, B)
         assert q_values.shape == (self.num_critic_networks, batch_size), q_values.shape
-        # ENDTODO
 
-        # Compute log probabilities for alpha update (Section 3.5)
+        # Compute log probabilities for alpha update 
         log_prob = action_distribution.log_prob(action)
 
-        # TODO(Section 3.4): Compute the actor loss (replace the placeholder below)
-        loss = torch.tensor(0.0, device=obs.device) # replace this with the correct loss
-        # ENDTODO
+        # Compute the actor loss 
+        loss = torch.mean(- q_values)
 
         return loss, torch.mean(self.entropy(action_distribution)), log_prob
 
@@ -283,9 +277,8 @@ class SoftActorCritic(nn.Module):
         """
         loss, entropy, log_prob = self.actor_loss_reparametrize(obs)
 
-        # TODO(Section 3.3): Add the entropy bonus to the actor loss: loss -= [your entropy bonus here]
-        pass
-        # ENDTODO
+        # Add the entropy bonus to the actor loss
+        loss -= (self.get_temperature() * entropy)
 
         self.actor_optimizer.zero_grad()
         loss.backward()
@@ -315,19 +308,18 @@ class SoftActorCritic(nn.Module):
         if not self.auto_tune_temperature:
             return {}
 
-        # TODO(Section 3.5): Implement dual gradient descent for temperature tuning
-        alpha = None
-        alpha_loss = None
+        # Implement dual gradient descent for temperature tuning
+        alpha = self.log_alpha.exp()
+        alpha_loss = torch.mean(-alpha * (log_prob.detach() + self.target_entropy))
 
         self.alpha_optimizer.zero_grad()
         alpha_loss.backward()
         self.alpha_optimizer.step()
 
         return {
-            "alpha": alpha.item(),
+            "alpha": self.log_alpha.exp().detach().item(), # value AFTER update
             "alpha_loss": alpha_loss.item(),
         }
-        # ENDTODO
 
     def update_target_critic(self):
         self.soft_update_target_critic(1.0)
@@ -360,9 +352,8 @@ class SoftActorCritic(nn.Module):
             info = self.update_critic(observations, actions, rewards, next_observations, dones)
             critic_infos.append(info)
 
-        # TODO(Section 3.3): Enable the actor update (once you have implemented entropy)
-        actor_info = {}
-        # ENDTODO
+        # Enable the actor update (once we have implemented entropy)
+        actor_info = self.update_actor(observations)
 
         # Update alpha (temperature) using dual gradient descent (Section 3.5)
         if self.auto_tune_temperature:

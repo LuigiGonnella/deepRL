@@ -72,7 +72,7 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
             action=action,
             reward=reward,
             next_observation=next_observation,
-            done=done and not info.get("TimeLimit.truncated", False),
+            done=terminated and not info.get("TimeLimit.truncated", False),
         )
 
         if done:
@@ -122,6 +122,7 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
             if step >= config["training_starts"]:
                 eval_metrics.update(update_info)
             logger.log(eval_metrics, step)
+            print(eval_metrics)
 
             if args.num_render_trajectories > 0:
                 video_trajectories = utils.sample_n_trajectories(
