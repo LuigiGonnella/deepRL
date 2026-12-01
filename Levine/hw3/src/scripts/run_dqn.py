@@ -71,7 +71,7 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
     def reset_env_training():
         nonlocal observation
 
-        observation = env.reset()
+        observation, _ = env.reset()
 
         assert not isinstance(
             observation, tuple
@@ -86,22 +86,21 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
     for step in tqdm.trange(config["total_steps"], dynamic_ncols=True):
         epsilon = exploration_schedule.value(step)
 
-        # TODO(Section 2.4): Compute action
-        action = None
-        # ENDTODO
+        # Compute action
+        action = agent.get_action(observation, epsilon)
 
-        next_observation, reward, done, info = env.step(action)
+        next_observation, reward, terminated, truncated, info = env.step(action)
         next_observation = np.asarray(next_observation)
 
-        truncated = info.get("TimeLimit.truncated", False)
-
+        done = terminated or truncated
+        
         if isinstance(replay_buffer, MemoryEfficientReplayBuffer):
             # We're using the memory-efficient replay buffer,
             # so we only insert next_observation (not observation)
             replay_buffer.insert(
                 action=action,
                 reward=reward,
-                done=done and not truncated,
+                done=terminated,
                 next_observation=next_observation[-1, ...],
             )
         else:
@@ -110,7 +109,7 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
                 observation=observation,
                 action=action,
                 reward=reward,
-                done=done and not truncated,
+                done=terminated,
                 next_observation=next_observation,
             )
 
@@ -127,15 +126,12 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
 
         # Main DQN training loop
         if step >= config["learning_starts"]:
-            # TODO(Section 2.4): Sample config["batch_size"] samples from the replay buffer
-            batch = None
-            # ENDTODO
-
+            # Sample config["batch_size"] samples from the replay buffer
+            batch = replay_buffer.sample(config['batch_size'])
             batch = ptu.from_numpy(batch)
 
-            # TODO(Section 2.4): Train the agent.
-            update_info = None
-            # ENDTODO
+            # rain the agent.
+            update_info = agent.update(batch["observations"], batch["actions"], batch["rewards"], batch["next_observations"], batch["dones"], step)
 
             # Logging code
             update_info["epsilon"] = epsilon
@@ -193,7 +189,7 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
 
 
 def make_config(config_file: str) -> dict:
-    with open(config_file, "r") as f:
+    with open("Levine/hw3/" + config_file, "r") as f:
         config_kwargs = yaml.safe_load(f)
 
     base_config_name = config_kwargs.pop("base_config")

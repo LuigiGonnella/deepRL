@@ -14,7 +14,7 @@ def sample_trajectory(
     env: gym.Env, policy, max_length: int, render: bool = False
 ) -> Dict[str, np.ndarray]:
     """Sample a rollout in the environment from a policy."""
-    ob = env.reset()
+    ob, _ = env.reset()
     obs, acs, rewards, next_obs, terminals, image_obs = [], [], [], [], [], []
     steps = 0
 
@@ -37,7 +37,9 @@ def sample_trajectory(
         ac = policy.get_action(ob)
 
         # Take action and get reward and next observation
-        next_ob, rew, done, info = env.step(ac)
+        next_ob, rew, terminated, truncated, info = env.step(ac)
+
+        done = terminated or truncated
 
         # Rollout can end due to done, or due to max_length
         steps += 1

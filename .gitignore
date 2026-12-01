@@ -18,3 +18,6 @@ exp/
 
 # Modal logs/artifacts
 modal_volume/
+
+*.toml
+*.lock

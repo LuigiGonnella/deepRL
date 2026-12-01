@@ -55,18 +55,18 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
 
     replay_buffer = ReplayBuffer(config["replay_buffer_capacity"])
 
-    observation = env.reset()
+    observation, _ = env.reset()
 
     for step in tqdm.trange(config["total_steps"], dynamic_ncols=True):
         if step < config["random_steps"]:
             action = env.action_space.sample()
         else:
-            # TODO(Section 3.1): Select an action
-            action = None
-            # ENDTODO
+            # Select an action
+            action = agent.get_action(observation)
 
         # Step the environment and add the data to the replay buffer
-        next_observation, reward, done, info = env.step(action)
+        next_observation, reward, terminated, truncated, info = env.step(action)
+        done = terminated or truncated
         replay_buffer.insert(
             observation=observation,
             action=action,
@@ -80,16 +80,18 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
                 "Train_EpisodeReturn": info["episode"]["r"],
                 "Train_EpisodeLen": info["episode"]["l"],
             }, step)
-            observation = env.reset()
+            observation, _ = env.reset()
         else:
             observation = next_observation
 
         # Train the agent
         if step >= config["training_starts"]:
-            # TODO(Section 3.1): Sample a batch of config["batch_size"] transitions from the replay buffer
-            batch = None
-            update_info = None
-            # ENDTODO
+            # Sample a batch of config["batch_size"] transitions from the replay buffer
+            batch = replay_buffer.sample(config["batch_size"])
+            batch = ptu.from_numpy(batch)
+
+            # rain the agent.
+            update_info = agent.update(batch["observations"], batch["actions"], batch["rewards"], batch["next_observations"], batch["dones"], step)
 
             # Logging
             if step % args.log_interval == 0:
@@ -145,7 +147,7 @@ def run_training_loop(config: dict, logger: Logger, args: argparse.Namespace):
 
 
 def make_config(config_file: str) -> dict:
-    with open(config_file, "r") as f:
+    with open("Levine/hw3/" + config_file, "r") as f:
         config_kwargs = yaml.safe_load(f)
 
     base_config_name = config_kwargs.pop("base_config")
